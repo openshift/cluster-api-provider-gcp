@@ -1,11 +1,14 @@
 package scope
 
 import (
+	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"cloud.google.com/go/container/apiv1/containerpb"
 	. "github.com/onsi/gomega"
+	"google.golang.org/protobuf/types/known/durationpb"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	infrav1 "sigs.k8s.io/cluster-api-provider-gcp/api/v1beta1"
 	"sigs.k8s.io/cluster-api-provider-gcp/cloud/services/shared"
@@ -340,6 +343,156 @@ func Test_MachinePool_ConvertToSdkNodePool(t *testing.T) {
 			Strategy:       &strategy,
 		}))
 	})
+	t.Run("UpgradeSettings should accept SURGE explicitly", func(t *testing.T) {
+		g := NewWithT(t)
+		testManagedMachinePool := createTestManagedMachinePool()
+		testMachinePool := createTestMachinePool()
+
+		testManagedMachinePool.Spec.UpgradeSettings = &v1beta1.NodePoolUpgradeSettings{
+			Strategy: new("SURGE"),
+		}
+		sdkNodePool := ConvertToSdkNodePool(*testManagedMachinePool, *testMachinePool, false, clusterName)
+
+		strategy := containerpb.NodePoolUpdateStrategy_SURGE
+		g.Expect(sdkNodePool.GetUpgradeSettings()).To(Equal(&containerpb.NodePool_UpgradeSettings{
+			MaxSurge:       1,
+			MaxUnavailable: 0,
+			Strategy:       &strategy,
+		}))
+	})
+
+	t.Run("Unset strategy defaults to SURGE", func(t *testing.T) {
+		g := NewWithT(t)
+		testManagedMachinePool := createTestManagedMachinePool()
+		testMachinePool := createTestMachinePool()
+
+		maxSurge := int32(10)
+		testManagedMachinePool.Spec.UpgradeSettings = &v1beta1.NodePoolUpgradeSettings{
+			MaxSurge: &maxSurge,
+		}
+		sdkNodePool := ConvertToSdkNodePool(*testManagedMachinePool, *testMachinePool, false, clusterName)
+
+		strategy := containerpb.NodePoolUpdateStrategy_SURGE
+		g.Expect(sdkNodePool.GetUpgradeSettings()).To(Equal(&containerpb.NodePool_UpgradeSettings{
+			MaxSurge:       maxSurge,
+			MaxUnavailable: 0,
+			Strategy:       &strategy,
+		}))
+	})
+
+	t.Run("SURGE strategies should not have BlueGreenSettings", func(t *testing.T) {
+		g := NewWithT(t)
+		testManagedMachinePool := createTestManagedMachinePool()
+		testMachinePool := createTestMachinePool()
+
+		testManagedMachinePool.Spec.UpgradeSettings = &v1beta1.NodePoolUpgradeSettings{
+			Strategy: new("SURGE"),
+		}
+		sdkNodePool := ConvertToSdkNodePool(*testManagedMachinePool, *testMachinePool, false, clusterName)
+
+		g.Expect(sdkNodePool.GetUpgradeSettings().GetBlueGreenSettings()).To(BeNil())
+	})
+
+	t.Run("BLUE_GREEN converts percentages correctly", func(t *testing.T) {
+		g := NewWithT(t)
+		testManagedMachinePool := createTestManagedMachinePool()
+		testMachinePool := createTestMachinePool()
+		percentage := int32(50)
+
+		testManagedMachinePool.Spec.UpgradeSettings = &v1beta1.NodePoolUpgradeSettings{
+			Strategy: new("BLUE_GREEN"),
+			BlueGreenSettings: &v1beta1.BlueGreenSettings{
+				StandardRolloutPolicy: &v1beta1.StandardRolloutPolicy{
+					BatchPercentage: &percentage,
+				},
+			},
+		}
+		sdkNodePool := ConvertToSdkNodePool(*testManagedMachinePool, *testMachinePool, false, clusterName)
+
+		g.Expect(sdkNodePool.GetUpgradeSettings().GetBlueGreenSettings().GetStandardRolloutPolicy().GetBatchPercentage()).To(Equal(float32(0.5)))
+	})
+
+	t.Run("BLUE_GREEN retains node count", func(t *testing.T) {
+		g := NewWithT(t)
+		testManagedMachinePool := createTestManagedMachinePool()
+		testMachinePool := createTestMachinePool()
+		nodeCount := int32(50)
+
+		testManagedMachinePool.Spec.UpgradeSettings = &v1beta1.NodePoolUpgradeSettings{
+			Strategy: new("BLUE_GREEN"),
+			BlueGreenSettings: &v1beta1.BlueGreenSettings{
+				StandardRolloutPolicy: &v1beta1.StandardRolloutPolicy{
+					BatchNodeCount: &nodeCount,
+				},
+			},
+		}
+		sdkNodePool := ConvertToSdkNodePool(*testManagedMachinePool, *testMachinePool, false, clusterName)
+
+		g.Expect(sdkNodePool.GetUpgradeSettings().GetBlueGreenSettings().GetStandardRolloutPolicy().GetBatchNodeCount()).To(Equal(int32(50)))
+	})
+
+	t.Run("BLUE_GREEN adheres to soak defaults", func(t *testing.T) {
+		g := NewWithT(t)
+		testManagedMachinePool := createTestManagedMachinePool()
+		testMachinePool := createTestMachinePool()
+		nodeCount := int32(50)
+
+		testManagedMachinePool.Spec.UpgradeSettings = &v1beta1.NodePoolUpgradeSettings{
+			Strategy: new("BLUE_GREEN"),
+			BlueGreenSettings: &v1beta1.BlueGreenSettings{
+				StandardRolloutPolicy: &v1beta1.StandardRolloutPolicy{
+					BatchNodeCount: &nodeCount,
+				},
+			},
+		}
+		sdkNodePool := ConvertToSdkNodePool(*testManagedMachinePool, *testMachinePool, false, clusterName)
+
+		g.Expect(sdkNodePool.GetUpgradeSettings().GetBlueGreenSettings().GetNodePoolSoakDuration()).To(Equal(durationpb.New(1 * time.Hour)))
+		g.Expect(sdkNodePool.GetUpgradeSettings().GetBlueGreenSettings().GetStandardRolloutPolicy().GetBatchSoakDuration()).To(Equal(durationpb.New(0)))
+	})
+
+	t.Run("BLUE_GREEN respects explicit durations", func(t *testing.T) {
+		g := NewWithT(t)
+		testManagedMachinePool := createTestManagedMachinePool()
+		testMachinePool := createTestMachinePool()
+		nodeCount := int32(50)
+
+		testManagedMachinePool.Spec.UpgradeSettings = &v1beta1.NodePoolUpgradeSettings{
+			Strategy: new("BLUE_GREEN"),
+			BlueGreenSettings: &v1beta1.BlueGreenSettings{
+				StandardRolloutPolicy: &v1beta1.StandardRolloutPolicy{
+					BatchNodeCount:    &nodeCount,
+					BatchSoakDuration: &metav1.Duration{Duration: 2 * time.Hour},
+				},
+				NodePoolSoakDuration: &metav1.Duration{Duration: 4 * time.Hour},
+			},
+		}
+		sdkNodePool := ConvertToSdkNodePool(*testManagedMachinePool, *testMachinePool, false, clusterName)
+
+		g.Expect(sdkNodePool.GetUpgradeSettings().GetBlueGreenSettings().GetNodePoolSoakDuration()).To(Equal(durationpb.New(4 * time.Hour)))
+		g.Expect(sdkNodePool.GetUpgradeSettings().GetBlueGreenSettings().GetStandardRolloutPolicy().GetBatchSoakDuration()).To(Equal(durationpb.New(2 * time.Hour)))
+	})
+
+	t.Run("BLUE_GREEN doesn't send maxSurge or maxUnavailable", func(t *testing.T) {
+		g := NewWithT(t)
+		testManagedMachinePool := createTestManagedMachinePool()
+		testMachinePool := createTestMachinePool()
+		nodeCount := int32(50)
+
+		testManagedMachinePool.Spec.UpgradeSettings = &v1beta1.NodePoolUpgradeSettings{
+			Strategy: new("BLUE_GREEN"),
+			BlueGreenSettings: &v1beta1.BlueGreenSettings{
+				StandardRolloutPolicy: &v1beta1.StandardRolloutPolicy{
+					BatchNodeCount: &nodeCount,
+				},
+			},
+		}
+		sdkNodePool := ConvertToSdkNodePool(*testManagedMachinePool, *testMachinePool, false, clusterName)
+
+		g.Expect(sdkNodePool.GetUpgradeSettings().GetMaxSurge()).To(Equal(int32(0)))
+		g.Expect(sdkNodePool.GetUpgradeSettings().GetMaxUnavailable()).To(Equal(int32(0)))
+	})
+
 	t.Run("ReservationAffinity should be unset when nil", func(t *testing.T) {
 		g := NewWithT(t)
 		testManagedMachinePool := createTestManagedMachinePool()
@@ -424,6 +577,82 @@ func Test_ManagedMachinePool_Location_Synchronicity(t *testing.T) {
 			}
 			if !strings.HasSuffix(mmps.NodePoolLocation(), test.nodePoolLocationSuffix) {
 				t.Fatalf("Expected %s but got %s", test.nodePoolLocationSuffix, mmps.NodePoolLocation())
+			}
+		})
+	}
+}
+
+func Test_AnnotateManagedMachinePool(t *testing.T) {
+	tests := []struct {
+		name           string
+		scaling        *v1beta1.NodePoolAutoScaling
+		annotations    map[string]string
+		wantAnnotation bool
+	}{
+		{
+			name:           "nil scaling, no annotation",
+			scaling:        nil,
+			wantAnnotation: false,
+		},
+		{
+			name:           "nil scaling, preset annotation, should be removed",
+			scaling:        nil,
+			annotations:    map[string]string{clusterv1.ReplicasManagedByAnnotation: "foobar"},
+			wantAnnotation: false,
+		},
+		{
+			name: "enableAutoscaling: false, preset annotation, should be removed",
+			scaling: &v1beta1.NodePoolAutoScaling{
+				EnableAutoscaling: new(false),
+			},
+			annotations:    map[string]string{clusterv1.ReplicasManagedByAnnotation: "foobar"},
+			wantAnnotation: false,
+		},
+		{
+			name:           "scaling empty object, should be present",
+			scaling:        &v1beta1.NodePoolAutoScaling{},
+			wantAnnotation: true,
+		},
+		{
+			name: "enableAutoscaling: true, with min/max, annotation should be present",
+			scaling: &v1beta1.NodePoolAutoScaling{
+				EnableAutoscaling: new(true),
+				MinCount:          new(int32(1)),
+				MaxCount:          new(int32(7)),
+			},
+			wantAnnotation: true,
+		},
+		{
+			name: "user values are overwritten on the annotation",
+			scaling: &v1beta1.NodePoolAutoScaling{
+				EnableAutoscaling: new(true),
+			},
+			annotations:    map[string]string{clusterv1.ReplicasManagedByAnnotation: "foobar"},
+			wantAnnotation: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			g := NewWithT(t)
+			mmp := createTestManagedMachinePool()
+			mp := createTestMachinePool()
+
+			if test.scaling != nil {
+				mmp.Spec.Scaling = test.scaling
+			}
+
+			mp.Annotations = maps.Clone(test.annotations)
+
+			s := ManagedMachinePoolScope{
+				GCPManagedMachinePool: mmp,
+				MachinePool:           mp,
+			}
+			s.SetReplicasManagedBy()
+			val, ok := s.MachinePool.Annotations[clusterv1.ReplicasManagedByAnnotation]
+
+			g.Expect(ok).To(Equal(test.wantAnnotation))
+			if test.wantAnnotation {
+				g.Expect(val).To(Equal(replicasManagedByValue))
 			}
 		})
 	}

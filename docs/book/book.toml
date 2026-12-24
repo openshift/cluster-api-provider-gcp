@@ -10,8 +10,18 @@ git-repository-url = "https://sigs.k8s.io/cluster-api-provider-gcp"
 no-section-label = true
 
 [output.html.redirect]
-"/agenda.html" = "/agenda/2024.html"
-"/agenda/2024.html" = "https://docs.google.com/document/d/1l8B947Je79ZJX7zmKnJyMcOMIWjNidvp5FMTnPAY72I/"
+"/agenda.html" = "https://docs.google.com/document/d/11ccg-nkzCq-Yd9mnUG7DVsTrkQVEHaynNE3VcMa3z7Y"
+"/agenda/2024.html" = "https://docs.google.com/document/d/11ccg-nkzCq-Yd9mnUG7DVsTrkQVEHaynNE3VcMa3z7Y"
+"/developers/development.html" = "/developers/index.html"
+"/developers/jobs.html" = "/developers/orientation.html"
+"/developers/nightlies.html" = "/developers/nightly-builds.html"
+"/developers/cluster-creation.html" = "/developers/setup-tutorial.html"
+"/developers/e2e.html" = "/developers/testing.html"
+"/topics/conformance.html" = "/developers/testing.html"
+"/developers/bump-go.html" = "https://github.com/kubernetes-sigs/cluster-api-provider-gcp/blob/main/docs/runbooks/bump-go.md"
+"/developers/bump-k8s-capi.html" = "https://github.com/kubernetes-sigs/cluster-api-provider-gcp/blob/main/docs/runbooks/bump-k8s-capi.md"
+"/developers/bump-ubuntu-image.html" = "https://github.com/kubernetes-sigs/cluster-api-provider-gcp/blob/main/docs/runbooks/bump-ubuntu-image.md"
+"/developers/releasing.html" = "https://github.com/kubernetes-sigs/cluster-api-provider-gcp/blob/main/docs/runbooks/releasing.md"
 
 [preprocessor.tabulate]
 command = "mdbook-tabulate"

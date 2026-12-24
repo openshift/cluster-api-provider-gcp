@@ -20,7 +20,11 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
+	"google.golang.org/protobuf/types/known/durationpb"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/utils/ptr"
 	infrav1 "sigs.k8s.io/cluster-api-provider-gcp/api/v1beta1"
 	"sigs.k8s.io/cluster-api-provider-gcp/cloud/services/shared"
@@ -36,13 +40,17 @@ import (
 	v1beta1conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions"
 	v1beta2conditions "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/conditions/v1beta2"
 	v1beta1patch "sigs.k8s.io/cluster-api/util/deprecated/v1beta1/patch"
+	v1beta2patch "sigs.k8s.io/cluster-api/util/patch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
+	defaultBatchSoakDuration      = 0
 	defaultMaxSurge               = 1
 	defaultMaxUnavailable         = 0
+	defaultNodepoolSoakDuration   = 1 * time.Hour
 	defaultNodepoolUpdateStrategy = containerpb.NodePoolUpdateStrategy_SURGE
+	replicasManagedByValue        = "gcp-autoscaler"
 )
 
 // ManagedMachinePoolScopeParams defines the input parameters used to create a new Scope.
@@ -116,27 +124,34 @@ func NewManagedMachinePoolScope(ctx context.Context, params ManagedMachinePoolSc
 
 	helper, err := v1beta1patch.NewHelper(params.GCPManagedMachinePool, params.Client)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to init patch helper")
+		return nil, errors.Wrap(err, "failed to init the GCPManagedMachinePool patch helper")
+	}
+
+	mpPatchHelper, err := v1beta2patch.NewHelper(params.MachinePool, params.Client)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to init the MachinePool patch helper")
 	}
 
 	return &ManagedMachinePoolScope{
-		client:                  params.Client,
-		Cluster:                 params.Cluster,
-		MachinePool:             params.MachinePool,
-		GCPManagedControlPlane:  params.GCPManagedControlPlane,
-		GCPManagedMachinePool:   params.GCPManagedMachinePool,
-		mcClient:                params.ManagedClusterClient,
-		migClient:               params.InstanceGroupManagersClient,
-		instanceTemplatesClient: params.InstanceTemplatesClient,
-		patchHelper:             helper,
-		ResolvedLocation:        *resolvedLocation,
+		client:                     params.Client,
+		Cluster:                    params.Cluster,
+		MachinePool:                params.MachinePool,
+		GCPManagedControlPlane:     params.GCPManagedControlPlane,
+		GCPManagedMachinePool:      params.GCPManagedMachinePool,
+		mcClient:                   params.ManagedClusterClient,
+		migClient:                  params.InstanceGroupManagersClient,
+		instanceTemplatesClient:    params.InstanceTemplatesClient,
+		patchHelper:                helper,
+		capiMachinePoolPatchHelper: mpPatchHelper,
+		ResolvedLocation:           *resolvedLocation,
 	}, nil
 }
 
 // ManagedMachinePoolScope defines the basic context for an actuator to operate upon.
 type ManagedMachinePoolScope struct {
-	client      client.Client
-	patchHelper *v1beta1patch.Helper
+	client                     client.Client
+	patchHelper                *v1beta1patch.Helper
+	capiMachinePoolPatchHelper *v1beta2patch.Helper
 
 	Cluster                 *clusterv1.Cluster
 	MachinePool             *clusterv1.MachinePool
@@ -174,7 +189,13 @@ func (s *ManagedMachinePoolScope) Close(ctx context.Context) error {
 	s.mcClient.Close()
 	s.migClient.Close()
 	s.instanceTemplatesClient.Close()
-	return s.PatchObject(ctx)
+	patchErr := s.PatchObject(ctx)
+	if s.GCPManagedMachinePool.DeletionTimestamp.IsZero() {
+		s.SetReplicasManagedBy()
+		err := s.PatchCAPIMachinePoolObject(ctx)
+		return kerrors.NewAggregate([]error{err, patchErr})
+	}
+	return patchErr
 }
 
 // ConditionSetter returns a v1beta1 condition setter for this scope.
@@ -264,13 +285,7 @@ func ConvertToSdkNodePool(nodePool infrav1exp.GCPManagedMachinePool, machinePool
 		}
 	}
 	if nodePool.Spec.UpgradeSettings != nil {
-		defaultStrategy := defaultNodepoolUpdateStrategy
-
-		sdkNodePool.UpgradeSettings = &containerpb.NodePool_UpgradeSettings{
-			MaxSurge:       ptr.Deref(nodePool.Spec.UpgradeSettings.MaxSurge, defaultMaxSurge),
-			MaxUnavailable: ptr.Deref(nodePool.Spec.UpgradeSettings.MaxUnavailable, defaultMaxUnavailable),
-			Strategy:       &defaultStrategy,
-		}
+		sdkNodePool.UpgradeSettings = convertToSdkUpgradeSettings(nodePool.Spec.UpgradeSettings)
 	}
 	if nodePool.Spec.MaxPodsPerNode != nil {
 		sdkNodePool.MaxPodsConstraint = &containerpb.MaxPodsConstraint{
@@ -341,6 +356,56 @@ func ConvertToSdkNodePool(nodePool infrav1exp.GCPManagedMachinePool, machinePool
 	return &sdkNodePool
 }
 
+// convertToSdkUpgradeSettings converts our internal representation of UpgradeSettings to the correct version to
+// send to the GKE API
+func convertToSdkUpgradeSettings(upgradeSettings *infrav1exp.NodePoolUpgradeSettings) *containerpb.NodePool_UpgradeSettings {
+	strategy := defaultNodepoolUpdateStrategy
+	if ptr.Deref(upgradeSettings.Strategy, "") != "" {
+		strategy = containerpb.NodePoolUpdateStrategy(containerpb.NodePoolUpdateStrategy_value[*upgradeSettings.Strategy])
+	}
+
+	switch strategy {
+	default:
+		return &containerpb.NodePool_UpgradeSettings{
+			MaxSurge:       ptr.Deref(upgradeSettings.MaxSurge, defaultMaxSurge),
+			MaxUnavailable: ptr.Deref(upgradeSettings.MaxUnavailable, defaultMaxUnavailable),
+			Strategy:       &strategy,
+		}
+	case containerpb.NodePoolUpdateStrategy_BLUE_GREEN:
+		return &containerpb.NodePool_UpgradeSettings{
+			Strategy: &strategy,
+			BlueGreenSettings: &containerpb.BlueGreenSettings{
+				RolloutPolicy: convertToSdkRolloutPolicy(upgradeSettings.BlueGreenSettings.StandardRolloutPolicy),
+				NodePoolSoakDuration: durationpb.New(ptr.Deref(upgradeSettings.BlueGreenSettings.NodePoolSoakDuration, metav1.Duration{
+					Duration: defaultNodepoolSoakDuration,
+				}).Duration),
+			},
+		}
+	}
+}
+
+// convertToSdkRolloutPolicy converts our internal representation of the rolloutPolicy to the correct version to
+// send to the GKE API
+func convertToSdkRolloutPolicy(rolloutPolicy *infrav1exp.StandardRolloutPolicy) *containerpb.BlueGreenSettings_StandardRolloutPolicy_ {
+	result := containerpb.BlueGreenSettings_StandardRolloutPolicy_{
+		StandardRolloutPolicy: &containerpb.BlueGreenSettings_StandardRolloutPolicy{
+			BatchSoakDuration: durationpb.New(ptr.Deref(rolloutPolicy.BatchSoakDuration, metav1.Duration{
+				Duration: defaultBatchSoakDuration,
+			}).Duration),
+		},
+	}
+	if rolloutPolicy.BatchNodeCount != nil {
+		result.StandardRolloutPolicy.UpdateBatchSize = &containerpb.BlueGreenSettings_StandardRolloutPolicy_BatchNodeCount{
+			BatchNodeCount: *rolloutPolicy.BatchNodeCount,
+		}
+	} else {
+		result.StandardRolloutPolicy.UpdateBatchSize = &containerpb.BlueGreenSettings_StandardRolloutPolicy_BatchPercentage{
+			BatchPercentage: float32(*rolloutPolicy.BatchPercentage) / 100,
+		}
+	}
+	return &result
+}
+
 // ConvertToSdkNodePools converts node pools to format that is used by GCP SDK.
 func ConvertToSdkNodePools(nodePools []infrav1exp.GCPManagedMachinePool, machinePools []clusterv1.MachinePool, regional bool, clusterName string) []*containerpb.NodePool {
 	res := make([]*containerpb.NodePool, 0, len(nodePools))
@@ -402,4 +467,30 @@ func (s *ManagedMachinePoolScope) ClearInfrastructureMachineKind() bool {
 	}
 
 	return false
+}
+
+// SetReplicasManagedBy sets the CAPI annotation `replicas-managed-by` such that the correct statuses are displayed
+// by the MachinePool
+func (s *ManagedMachinePoolScope) SetReplicasManagedBy() {
+	if s.AutoscalingEnabled() {
+		if s.MachinePool.Annotations == nil {
+			s.MachinePool.Annotations = map[string]string{}
+		}
+		s.MachinePool.Annotations[clusterv1.ReplicasManagedByAnnotation] = replicasManagedByValue
+		return
+	}
+	delete(s.MachinePool.Annotations, clusterv1.ReplicasManagedByAnnotation)
+}
+
+// AutoscalingEnabled is a canonical check whether the ManagedMachinePool has autoscaling enabled or not
+func (s *ManagedMachinePoolScope) AutoscalingEnabled() bool {
+	return s.GCPManagedMachinePool.Spec.Scaling != nil && infrav1exp.ConvertToSdkAutoscaling(s.GCPManagedMachinePool.Spec.Scaling).GetEnabled()
+}
+
+// PatchCAPIMachinePoolObject patches the MachinePool so it matches the one in the scope
+func (s *ManagedMachinePoolScope) PatchCAPIMachinePoolObject(ctx context.Context) error {
+	return s.capiMachinePoolPatchHelper.Patch(
+		ctx,
+		s.MachinePool,
+	)
 }

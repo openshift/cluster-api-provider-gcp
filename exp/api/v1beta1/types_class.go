@@ -87,6 +87,20 @@ type GCPManagedControlPlaneClassSpec struct {
 	// MonitoringConfig represents configuration of the monitoring feature of the GKE cluster.
 	// +optional
 	MonitoringConfig *MonitoringConfig `json:"monitoringConfig,omitempty"`
+
+	// SecretManagerConfig configures the GKE Secret Manager add-on, which
+	// lets workloads mount secrets from Google Secret Manager via a CSI
+	// driver. This feature is left alone if this field is not set and disabled
+	// only if `enabled: false` is set.
+	// +optional
+	SecretManagerConfig *SecretManagerConfig `json:"secretManagerConfig,omitempty"`
+
+	// SecretSyncConfig configures the GKE Secret Manager sync feature, which
+	// synchronizes secrets from Google Secret Manager into native
+	// Kubernetes Secrets. This feature is left alone if this field is not set and disabled
+	// only if `enabled: false` is set.
+	// +optional
+	SecretSyncConfig *SecretSyncConfig `json:"secretSyncConfig,omitempty"`
 }
 
 // GCPManagedMachinePoolClassSpec defines the GCPManagedMachinePool properties that may be shared across several GCP managed machinepools.
@@ -114,7 +128,7 @@ type GCPManagedMachinePoolClassSpec struct {
 	// LocalSsdCount is the number of local SSD disks to be attached to the node.
 	// +optional
 	LocalSsdCount *int32 `json:"localSsdCount,omitempty"`
-	// Scaling specifies scaling for the node pool
+	// Scaling specifies scaling for the node pool, nil indicates unmanaged
 	// +optional
 	Scaling *NodePoolAutoScaling `json:"scaling,omitempty"`
 	// NodeLocations is the list of zones in which the NodePool's

@@ -15,8 +15,8 @@ providers:
   - name: cluster-api
     type: CoreProvider
     versions:
-      - name: v1.14.3
-        value: https://github.com/kubernetes-sigs/cluster-api/releases/download/v1.14.3/core-components.yaml
+      - name: v1.14.4
+        value: https://github.com/kubernetes-sigs/cluster-api/releases/download/v1.14.4/core-components.yaml
         type: url
         files:
           - sourcePath: "../data/shared/v1beta1/metadata.yaml"
@@ -28,8 +28,8 @@ providers:
   - name: kubeadm
     type: BootstrapProvider
     versions:
-      - name: v1.14.3
-        value: https://github.com/kubernetes-sigs/cluster-api/releases/download/v1.14.3/bootstrap-components.yaml
+      - name: v1.14.4
+        value: https://github.com/kubernetes-sigs/cluster-api/releases/download/v1.14.4/bootstrap-components.yaml
         type: url
         files:
           - sourcePath: "../data/shared/v1beta1/metadata.yaml"
@@ -41,8 +41,8 @@ providers:
   - name: kubeadm
     type: ControlPlaneProvider
     versions:
-      - name: v1.14.3
-        value: https://github.com/kubernetes-sigs/cluster-api/releases/download/v1.14.3/control-plane-components.yaml
+      - name: v1.14.4
+        value: https://github.com/kubernetes-sigs/cluster-api/releases/download/v1.14.4/control-plane-components.yaml
         type: url
         files:
           - sourcePath: "../data/shared/v1beta1/metadata.yaml"
@@ -61,8 +61,6 @@ providers:
         targetName: "metadata.yaml"
       - sourcePath: "${PWD}/test/e2e/data/infrastructure-gcp/cluster-template-ci.yaml"
         targetName: "cluster-template.yaml"
-      - sourcePath: "${PWD}/test/e2e/data/infrastructure-gcp/cluster-template-prow-ci-version.yaml"
-        targetName: "cluster-template-conformance-ci-artifacts.yaml"
       - sourcePath: "${PWD}/test/e2e/data/infrastructure-gcp/cluster-template-upgrades.yaml"
       - sourcePath: "${PWD}/test/e2e/data/infrastructure-gcp/cluster-template-kcp-remediation.yaml"
       - sourcePath: "${PWD}/test/e2e/data/infrastructure-gcp/withclusterclass/cluster-template-ci-topology.yaml"
@@ -79,6 +77,7 @@ providers:
       - sourcePath: "${PWD}/test/e2e/data/infrastructure-gcp/clusterclass-gke-cc.yaml"
       - sourcePath: "${PWD}/test/e2e/data/infrastructure-gcp/withclusterclass/cluster-template-ci-gke-topology.yaml"
       - sourcePath: "${PWD}/test/e2e/data/infrastructure-gcp/cluster-template-ci-with-firewall-rules.yaml"
+      - sourcePath: "${PWD}/test/e2e/data/infrastructure-gcp/cluster-template-ci-with-machinepool.yaml"
 
 variables:
   # Hand-Edited Version Inputs
@@ -90,7 +89,7 @@ variables:
   # Derived and other variables (maintain alphabetical order)
 
   CAPG_LOGLEVEL: "4"
-  CCM: "${PWD}/test/e2e/data/ccm/gce-cloud-controller-manager.yaml"
+  CCM: "${PWD}/templates/addons/gce-cloud-controller-manager.yaml"
   CCM_VERSION: "${CCM_VERSION}"
   CLUSTER_AUTOSCALER_VERSION: "${CLUSTER_AUTOSCALER_VERSION}"
   CLUSTER_TOPOLOGY: "true"
@@ -102,7 +101,6 @@ variables:
   COREDNS_VERSION_UPGRADE_TO: "${COREDNS_VERSION_UPGRADE_TO}"
   ETCD_VERSION_UPGRADE_TO: "${ETCD_VERSION_UPGRADE_TO}"
   EXP_CAPG_GKE: "true"
-  EXP_CLUSTER_RESOURCE_SET: "true"
   EXP_MACHINE_POOL: "true"
   GCP_CONTROL_PLANE_MACHINE_TYPE: n1-standard-2
   GCP_NODE_MACHINE_TYPE: n1-standard-2
