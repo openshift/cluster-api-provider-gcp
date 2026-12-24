@@ -107,10 +107,10 @@ github.com/munnerz/goautoneg
 # github.com/opencontainers/go-digest v1.0.0
 ## explicit; go 1.13
 github.com/opencontainers/go-digest
-# github.com/openshift/api v0.0.0-20261028095540-9af1f7b4730c
+# github.com/openshift/api v0.0.0-20261117044008-410efb4bfbac
 ## explicit; go 1.26.0
 github.com/openshift/api/config/v1
-# github.com/openshift/cluster-capi-operator/manifests-gen v0.0.0-20261112100713-dcaaf11281dc
+# github.com/openshift/cluster-capi-operator/manifests-gen v0.0.0-20261215221208-45daf715a84c
 ## explicit; go 1.26.0
 github.com/openshift/cluster-capi-operator/manifests-gen
 github.com/openshift/cluster-capi-operator/manifests-gen/providermetadata

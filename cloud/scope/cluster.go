@@ -23,6 +23,7 @@ import (
 
 	"github.com/pkg/errors"
 	"google.golang.org/api/compute/v1"
+	kerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/utils/ptr"
 	infrav1 "sigs.k8s.io/cluster-api-provider-gcp/api/v1beta1"
 	"sigs.k8s.io/cluster-api-provider-gcp/cloud"
@@ -43,6 +44,8 @@ const (
 	defaultNetworkName = "default"
 	// defaultHealthCheckPort is the default port assigned by GCP for cluster health checks
 	defaultHealthCheckPort = 6443
+	// defaultHealthCheckRequestPath is the default request path probed by HTTPS health checks.
+	defaultHealthCheckRequestPath = "/readyz"
 )
 
 // ClusterScopeParams defines the input parameters used to create a new Scope.
@@ -70,6 +73,10 @@ func NewClusterScope(ctx context.Context, params ClusterScopeParams) (*ClusterSc
 		}
 
 		params.Compute = computeSvc
+	}
+
+	if params.TagManager == nil {
+		params.TagManager = newTagManager(params.GCPCluster.Spec.CredentialsRef, params.Client, params.GCPCluster.Spec.ServiceEndpoints)
 	}
 
 	helper, err := v1beta1patch.NewHelper(params.GCPCluster, params.Client)
@@ -119,13 +126,6 @@ func (s *ClusterScope) NetworkProject() string {
 	return ptr.Deref(s.GCPCluster.Spec.Network.HostProject, s.Project())
 }
 
-// SkipFirewallRulesManagement returns whether the spec indicates that firewall rules
-// should be created or not. Firewall rules will not be created when the cluster
-// contains a shared VPC network.
-func (s *ClusterScope) SkipFirewallRulesManagement() bool {
-	return s.IsSharedVpc()
-}
-
 // IsSharedVpc returns true If sharedVPC used else , returns false.
 func (s *ClusterScope) IsSharedVpc() bool {
 	return s.NetworkProject() != s.Project()
@@ -151,7 +151,7 @@ func (s *ClusterScope) NetworkName() string {
 	return ptr.Deref(s.GCPCluster.Spec.Network.Name, defaultNetworkName)
 }
 
-// NetworkMtu returns the Network MTU of 1440 which is the default, otherwise returns back what is being set.
+// NetworkMtu returns the Network MTU of 1460 which is the default, otherwise returns back what is being set.
 // Mtu: Maximum Transmission Unit in bytes. The minimum value for this field is
 // 1300 and the maximum value is 8896. The suggested value is 1500, which is
 // the default MTU used on the Internet, or 8896 if you want to use Jumbo
@@ -193,6 +193,11 @@ func (s *ClusterScope) ResourceManagerTags() infrav1.ResourceManagerTags {
 	}
 
 	return s.GCPCluster.Spec.ResourceManagerTags.DeepCopy()
+}
+
+// InstanceTagger returns the manager we use to tag instances
+func (s *ClusterScope) InstanceTagger() cloud.InstanceTagger {
+	return s.TagManager
 }
 
 // ControlPlaneEndpoint returns the cluster control-plane endpoint.
@@ -306,7 +311,15 @@ func (s *ClusterScope) SubnetSpecs() []*compute.Subnetwork {
 
 // FirewallRulesSpec returns google compute firewall spec.
 func (s *ClusterScope) FirewallRulesSpec() ([]*compute.Firewall, error) {
-	return createFirewallRules(s.Name(), s.NetworkLink(), s.GCPCluster.Spec.Network.Firewall.DefaultRulesManagement, s.GCPCluster.Spec.Network.Firewall.FirewallRules, s.resolvePortNumber())
+	// DefaultRulesManagement has no effect on a shared VPC: the default rules of such
+	// a cluster belong to the host project and are managed outside of CAPG, so only
+	// the user specified rules are reconciled.
+	defaultManagement := s.GCPCluster.Spec.Network.Firewall.DefaultRulesManagement
+	if s.IsSharedVpc() {
+		defaultManagement = infrav1.RulesManagementUnmanaged
+	}
+
+	return createFirewallRules(s.Name(), s.NetworkLink(), defaultManagement, s.GCPCluster.Spec.Network.Firewall.FirewallRules, s.resolvePortNumber())
 }
 
 // ANCHOR_END: ClusterFirewallSpec
@@ -349,21 +362,51 @@ func (s *ClusterScope) ForwardingRuleSpec(lbname string) *compute.ForwardingRule
 	}
 }
 
-// HealthCheckSpec returns google compute health-check spec.
-func (s *ClusterScope) HealthCheckSpec(lbname string) *compute.HealthCheck {
-	return &compute.HealthCheck{
-		Name: fmt.Sprintf("%s-%s", s.Name(), lbname),
-		Type: "HTTPS",
-		HttpsHealthCheck: &compute.HTTPSHealthCheck{
+// HealthCheckName returns the health-check resource name without validating its configuration.
+func (s *ClusterScope) HealthCheckName(lbname string) string {
+	return fmt.Sprintf("%s-%s", s.Name(), lbname)
+}
+
+// HealthCheckSpec returns google compute health-check spec, or an error for an unsupported protocol.
+func (s *ClusterScope) HealthCheckSpec(lbname string) (*compute.HealthCheck, error) {
+	checkInterval, timeout, healthy, unhealthy := int64(5), int64(5), int64(1), int64(6)
+	protocol := infrav1.HealthCheckProtocolHTTPS
+	requestPath := defaultHealthCheckRequestPath
+	if hc := s.GCPCluster.Spec.LoadBalancer.HealthCheck; hc != nil {
+		checkInterval = hc.CheckIntervalSec
+		timeout = hc.TimeoutSec
+		healthy = hc.HealthyThreshold
+		unhealthy = hc.UnhealthyThreshold
+		protocol = ptr.Deref(hc.Protocol, infrav1.HealthCheckProtocolHTTPS)
+		requestPath = ptr.Deref(hc.RequestPath, defaultHealthCheckRequestPath)
+	}
+
+	healthCheck := &compute.HealthCheck{
+		Name:               s.HealthCheckName(lbname),
+		Type:               string(protocol),
+		CheckIntervalSec:   checkInterval,
+		TimeoutSec:         timeout,
+		HealthyThreshold:   healthy,
+		UnhealthyThreshold: unhealthy,
+	}
+
+	switch protocol {
+	case infrav1.HealthCheckProtocolTCP:
+		healthCheck.TcpHealthCheck = &compute.TCPHealthCheck{
 			Port:              s.resolvePortNumber(),
 			PortSpecification: "USE_FIXED_PORT",
-			RequestPath:       "/readyz",
-		},
-		CheckIntervalSec:   5,
-		TimeoutSec:         5,
-		HealthyThreshold:   1,
-		UnhealthyThreshold: 6,
+		}
+	case infrav1.HealthCheckProtocolHTTPS:
+		healthCheck.HttpsHealthCheck = &compute.HTTPSHealthCheck{
+			Port:              s.resolvePortNumber(),
+			PortSpecification: "USE_FIXED_PORT",
+			RequestPath:       requestPath,
+		}
+	default:
+		return nil, fmt.Errorf("unsupported health check protocol %q", protocol)
 	}
+
+	return healthCheck, nil
 }
 
 // InstanceGroupSpec returns google compute instance-group spec.
@@ -430,5 +473,16 @@ func (s *ClusterScope) PatchObject(ctx context.Context) error {
 
 // Close closes the current scope persisting the cluster configuration and status.
 func (s *ClusterScope) Close(ctx context.Context) error {
-	return s.PatchObject(ctx)
+	errList := []error{
+		s.CloseClients(), s.PatchObject(ctx),
+	}
+	return kerrors.NewAggregate(errList)
+}
+
+// CloseClients closes clients without patching any objects
+func (s *ClusterScope) CloseClients() error {
+	if s.TagManager == nil {
+		return nil
+	}
+	return s.TagManager.Close()
 }

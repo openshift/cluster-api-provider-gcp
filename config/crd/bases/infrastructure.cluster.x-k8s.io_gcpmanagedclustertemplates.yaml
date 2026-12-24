@@ -105,6 +105,73 @@ spec:
                             maxLength: 16
                             pattern: (^[1-9][0-9]{0,31}$)|(^[a-z][a-z0-9-]{4,28}[a-z0-9]$)
                             type: string
+                          healthCheck:
+                            description: |-
+                              HealthCheck defines health check configuration for the load balancer.
+                              This configuration applies to health checks for both the external and
+                              internal load balancers. The health check always probes the load balancer
+                              backend port, which is configured via network.loadBalancerBackendPort and
+                              defaults to 6443.
+                            properties:
+                              checkIntervalSec:
+                                description: CheckIntervalSec is the time interval
+                                  between health check probes, in seconds.
+                                format: int64
+                                maximum: 300
+                                minimum: 1
+                                type: integer
+                              healthyThreshold:
+                                description: |-
+                                  HealthyThreshold is the number of consecutive successful health checks
+                                  before an unhealthy instance is marked healthy.
+                                format: int64
+                                maximum: 10
+                                minimum: 1
+                                type: integer
+                              protocol:
+                                default: HTTPS
+                                description: |-
+                                  Protocol is the protocol used to probe the API server backends.
+                                  Supported values are HTTPS and TCP. Defaults to HTTPS.
+                                enum:
+                                - HTTPS
+                                - TCP
+                                type: string
+                              requestPath:
+                                description: |-
+                                  RequestPath is the request path of the HTTPS health check request.
+                                  May only be set when protocol is HTTPS. Defaults to /readyz.
+                                maxLength: 1024
+                                pattern: ^/.*$
+                                type: string
+                              timeoutSec:
+                                description: |-
+                                  TimeoutSec is the maximum time to wait for a health check response, in seconds.
+                                  Must be less than or equal to checkIntervalSec.
+                                format: int64
+                                maximum: 300
+                                minimum: 1
+                                type: integer
+                              unhealthyThreshold:
+                                description: |-
+                                  UnhealthyThreshold is the number of consecutive failed health checks
+                                  before a healthy instance is marked unhealthy.
+                                format: int64
+                                maximum: 10
+                                minimum: 1
+                                type: integer
+                            required:
+                            - checkIntervalSec
+                            - healthyThreshold
+                            - timeoutSec
+                            - unhealthyThreshold
+                            type: object
+                            x-kubernetes-validations:
+                            - message: timeoutSec must be less than or equal to checkIntervalSec
+                              rule: self.timeoutSec <= self.checkIntervalSec
+                            - message: requestPath may only be set when protocol is
+                                HTTPS
+                              rule: '!has(self.requestPath) || self.protocol == ''HTTPS'''
                           internalLoadBalancer:
                             description: InternalLoadBalancer is the configuration
                               for an Internal Passthrough Network Load Balancer.
@@ -175,11 +242,14 @@ spec:
                                 description: |-
                                   DefaultRulesManagement determines the management policy for the default firewall rules
                                   created by the controller. DefaultRulesManagement has no effect on user specified firewall
-                                  rules. DefaultRulesManagement has no effect when a HostProject is specified.
-                                  "Managed": The controller will create and manage firewall rules.
-                                  "Unmanaged": The controller will not create or modify any firewall rules. If
-                                  the RulesManagement is changed from Managed to Unmanaged after the firewall rules
-                                  have been created, then the firewall rules will not be deleted.
+                                  rules. DefaultRulesManagement has no effect when a HostProject is specified, because the
+                                  controller never creates default firewall rules for a shared VPC network.
+                                  "Managed": The controller creates and manages the default firewall rules.
+                                  "Unmanaged": The controller does not create or modify the default firewall rules.
+                                  Changing DefaultRulesManagement from Managed to Unmanaged after the default rules have
+                                  been created deletes them: the rules the controller created are recorded in
+                                  status.network.firewallRules, and every recorded rule the spec no longer asks for is
+                                  deleted on the next reconcile.
 
                                   Defaults to "Managed".
                                 enum:
@@ -188,8 +258,9 @@ spec:
                                 type: string
                               firewallRules:
                                 description: |-
-                                  FirewallRules is a list of additional firewall rules to create. FirewallRules has no effect
-                                  when a HostProject is specified.
+                                  FirewallRules is a list of additional firewall rules to create. When a HostProject is
+                                  specified, the rules are created in the host project, which owns the shared network, so
+                                  the controller requires permission to manage firewall rules in that project.
                                 items:
                                   description: FirewallRule describes a GCP firewall
                                     rule.
@@ -606,7 +677,12 @@ spec:
                           - parentID
                           - value
                           type: object
+                        maxItems: 50
                         type: array
+                        x-kubernetes-list-map-keys:
+                        - parentID
+                        - key
+                        x-kubernetes-list-type: map
                       serviceEndpoints:
                         description: |-
                           ServiceEndpoints contains the custom GCP Service Endpoint urls for each applicable service.

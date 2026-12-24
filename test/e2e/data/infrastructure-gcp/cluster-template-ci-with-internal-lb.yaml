@@ -62,7 +62,6 @@ spec:
       controllerManager:
         extraArgs:
           cloud-provider: external
-          allocate-node-cidrs: "false"
       kubernetesVersion: "${KUBERNETES_VERSION}"
     files:
     - content: |
@@ -73,7 +72,7 @@ spec:
         multizone = true
       owner: root:root
       path: /etc/kubernetes/cloud.config
-      permissions: "0744"
+      permissions: "0644"
     joinConfiguration:
       nodeRegistration:
         name: '{{ ds.meta_data.local_hostname.split(".")[0] }}'
